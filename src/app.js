@@ -36,22 +36,18 @@ const rowOr404 = (result, message) => {
 const mapJob = (row) => ({
   id: row.id,
   title: row.title,
+  company_id: row.company_id,
+  category_id: row.category_id,
   description: row.description,
   location: row.location,
   type: row.type,
-  salaryMin: row.salary_min,
-  salaryMax: row.salary_max,
-  isOpen: row.is_open,
-  createdAt: row.created_at,
-  updatedAt: row.updated_at,
-  company: row.company_id && {
-    id: row.company_id,
-    name: row.company_name
-  },
-  category: row.category_id && {
-    id: row.category_id,
-    name: row.category_name
-  }
+  salary_min: row.salary_min,
+  salary_max: row.salary_max,
+  is_open: row.is_open,
+  created_at: row.created_at,
+  updated_at: row.updated_at,
+  company_name: row.company_name,
+  category_name: row.category_name
 });
 
 const jobSelect = `
@@ -81,7 +77,7 @@ app.post('/users', validate(schemas.user), asyncHandler(async (req, res) => {
   res.status(201).json({
     status: 'success',
     message: 'User berhasil ditambahkan',
-    data: { userId: id }
+    data: { userId: id, id }
   });
 }));
 
@@ -93,14 +89,17 @@ app.get('/users/:id', asyncHandler(async (req, res) => {
 
   res.json({
     status: 'success',
-    data: { user: rowOr404(result, 'User tidak ditemukan') }
+    data: rowOr404(result, 'User tidak ditemukan')
   });
 }));
 
 app.post('/authentications', validate(schemas.login), asyncHandler(async (req, res) => {
   const { email, password } = req.body;
   const result = await pool.query('SELECT id, password FROM users WHERE email = $1', [email]);
-  const user = rowOr404(result, 'Email atau password salah');
+  if (!result.rowCount) {
+    throw new ClientError('Email atau password salah', 401);
+  }
+  const user = result.rows[0];
   const match = await bcrypt.compare(password, user.password);
 
   if (!match) {
@@ -111,7 +110,7 @@ app.post('/authentications', validate(schemas.login), asyncHandler(async (req, r
   const refreshToken = TokenManager.generateRefreshToken({ id: user.id });
   await pool.query('INSERT INTO authentications (token) VALUES ($1)', [refreshToken]);
 
-  res.status(201).json({
+  res.status(200).json({
     status: 'success',
     message: 'Authentication berhasil ditambahkan',
     data: { accessToken, refreshToken }
@@ -156,7 +155,7 @@ app.get('/companies', asyncHandler(async (req, res) => {
 
 app.get('/companies/:id', asyncHandler(async (req, res) => {
   const result = await pool.query('SELECT * FROM companies WHERE id = $1', [req.params.id]);
-  res.json({ status: 'success', data: { company: rowOr404(result, 'Company tidak ditemukan') } });
+  res.json({ status: 'success', data: rowOr404(result, 'Company tidak ditemukan') });
 }));
 
 app.post('/companies', auth, validate(schemas.company), asyncHandler(async (req, res) => {
@@ -166,7 +165,7 @@ app.post('/companies', auth, validate(schemas.company), asyncHandler(async (req,
     'INSERT INTO companies (id, name, description, website, location) VALUES ($1, $2, $3, $4, $5)',
     [id, name, description, website, location]
   );
-  res.status(201).json({ status: 'success', message: 'Company berhasil ditambahkan', data: { companyId: id } });
+  res.status(201).json({ status: 'success', message: 'Company berhasil ditambahkan', data: { companyId: id, id } });
 }));
 
 app.put('/companies/:id', auth, validate(schemas.company), asyncHandler(async (req, res) => {
@@ -192,13 +191,13 @@ app.get('/categories', asyncHandler(async (req, res) => {
 
 app.get('/categories/:id', asyncHandler(async (req, res) => {
   const result = await pool.query('SELECT * FROM categories WHERE id = $1', [req.params.id]);
-  res.json({ status: 'success', data: { category: rowOr404(result, 'Category tidak ditemukan') } });
+  res.json({ status: 'success', data: rowOr404(result, 'Category tidak ditemukan') });
 }));
 
 app.post('/categories', auth, validate(schemas.category), asyncHandler(async (req, res) => {
   const id = `category-${nanoid(16)}`;
   await pool.query('INSERT INTO categories (id, name) VALUES ($1, $2)', [id, req.body.name]);
-  res.status(201).json({ status: 'success', message: 'Category berhasil ditambahkan', data: { categoryId: id } });
+  res.status(201).json({ status: 'success', message: 'Category berhasil ditambahkan', data: { categoryId: id, id } });
 }));
 
 app.put('/categories/:id', auth, validate(schemas.category), asyncHandler(async (req, res) => {
@@ -247,31 +246,61 @@ app.get('/jobs/category/:categoryId', asyncHandler(async (req, res) => {
 
 app.get('/jobs/:id', asyncHandler(async (req, res) => {
   const result = await pool.query(`${jobSelect} WHERE jobs.id = $1`, [req.params.id]);
-  res.json({ status: 'success', data: { job: mapJob(rowOr404(result, 'Job tidak ditemukan')) } });
+  res.json({ status: 'success', data: mapJob(rowOr404(result, 'Job tidak ditemukan')) });
 }));
 
-app.post('/jobs', auth, validate(schemas.job), asyncHandler(async (req, res) => {
+app.post('/jobs', auth, validate(schemas.createJob), asyncHandler(async (req, res) => {
   const id = `job-${nanoid(16)}`;
-  const { title, companyId, categoryId, description, location, type, salaryMin, salaryMax, isOpen } = req.body;
+  const {
+    title,
+    company_id,
+    category_id,
+    description,
+    location_city,
+    job_type,
+    salary_min,
+    salary_max,
+    status
+  } = req.body;
+
+  const is_open = status !== undefined ? (status === 'open') : true;
+  const type = job_type || 'full-time';
+  const location = location_city || null;
 
   await pool.query(
     `INSERT INTO jobs
      (id, title, company_id, category_id, description, location, type, salary_min, salary_max, is_open)
-     VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, 'full-time'), $8, $9, COALESCE($10, true))`,
-    [id, title, companyId, categoryId, description, location, type, salaryMin, salaryMax, isOpen]
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+    [id, title, company_id, category_id, description, location, type, salary_min || null, salary_max || null, is_open]
   );
 
-  res.status(201).json({ status: 'success', message: 'Job berhasil ditambahkan', data: { jobId: id } });
+  res.status(201).json({ status: 'success', message: 'Job berhasil ditambahkan', data: { jobId: id, id } });
 }));
 
-app.put('/jobs/:id', auth, validate(schemas.job), asyncHandler(async (req, res) => {
-  const { title, companyId, categoryId, description, location, type, salaryMin, salaryMax, isOpen } = req.body;
+app.put('/jobs/:id', auth, validate(schemas.updateJob), asyncHandler(async (req, res) => {
+  const existingJob = await pool.query('SELECT * FROM jobs WHERE id = $1', [req.params.id]);
+  if (!existingJob.rowCount) {
+    throw new NotFoundError('Job tidak ditemukan');
+  }
+  const job = existingJob.rows[0];
+
+  const title = req.body.title !== undefined ? req.body.title : job.title;
+  const company_id = req.body.company_id !== undefined ? req.body.company_id : job.company_id;
+  const category_id = req.body.category_id !== undefined ? req.body.category_id : job.category_id;
+  const description = req.body.description !== undefined ? req.body.description : job.description;
+  const location = req.body.location_city !== undefined ? req.body.location_city : job.location;
+  const type = req.body.job_type !== undefined ? req.body.job_type : job.type;
+  const salary_min = req.body.salary_min !== undefined ? req.body.salary_min : job.salary_min;
+  const salary_max = req.body.salary_max !== undefined ? req.body.salary_max : job.salary_max;
+  const is_open = req.body.status !== undefined ? (req.body.status === 'open') : job.is_open;
+
   const result = await pool.query(
     `UPDATE jobs SET title = $1, company_id = $2, category_id = $3, description = $4,
-     location = $5, type = $6, salary_min = $7, salary_max = $8, is_open = COALESCE($9, is_open),
+     location = $5, type = $6, salary_min = $7, salary_max = $8, is_open = $9,
      updated_at = current_timestamp WHERE id = $10 RETURNING id`,
-    [title, companyId, categoryId, description, location, type, salaryMin, salaryMax, isOpen, req.params.id]
+    [title, company_id, category_id, description, location, type, salary_min, salary_max, is_open, req.params.id]
   );
+
   rowOr404(result, 'Job tidak ditemukan');
   res.json({ status: 'success', message: 'Job berhasil diperbarui' });
 }));
@@ -287,7 +316,8 @@ app.get('/profile', auth, asyncHandler(async (req, res) => {
     'SELECT id, name, email, created_at AS "createdAt", updated_at AS "updatedAt" FROM users WHERE id = $1',
     [req.auth.id]
   );
-  res.json({ status: 'success', data: { user: rowOr404(result, 'Profile tidak ditemukan') } });
+  const user = rowOr404(result, 'Profile tidak ditemukan');
+  res.json({ status: 'success', data: { ...user, role: 'user' } });
 }));
 
 app.get('/profile/applications', auth, asyncHandler(async (req, res) => {
@@ -307,11 +337,14 @@ app.get('/profile/bookmarks', auth, asyncHandler(async (req, res) => {
 
 app.post('/applications', auth, validate(schemas.application), asyncHandler(async (req, res) => {
   const id = `application-${nanoid(16)}`;
+  const { job_id, cover_letter, status } = req.body;
+  const applicationStatus = status || 'submitted';
+
   await pool.query(
-    'INSERT INTO applications (id, user_id, job_id, cover_letter) VALUES ($1, $2, $3, $4)',
-    [id, req.auth.id, req.body.jobId, req.body.coverLetter]
+    'INSERT INTO applications (id, user_id, job_id, status, cover_letter) VALUES ($1, $2, $3, $4, $5)',
+    [id, req.auth.id, job_id, applicationStatus, cover_letter || null]
   );
-  res.status(201).json({ status: 'success', message: 'Application berhasil ditambahkan', data: { applicationId: id } });
+  res.status(201).json({ status: 'success', message: 'Application berhasil ditambahkan', data: { applicationId: id, id } });
 }));
 
 app.get('/applications', auth, asyncHandler(async (req, res) => {
@@ -331,7 +364,7 @@ app.get('/applications/job/:jobId', auth, asyncHandler(async (req, res) => {
 
 app.get('/applications/:id', auth, asyncHandler(async (req, res) => {
   const result = await pool.query('SELECT * FROM applications WHERE id = $1', [req.params.id]);
-  res.json({ status: 'success', data: { application: rowOr404(result, 'Application tidak ditemukan') } });
+  res.json({ status: 'success', data: rowOr404(result, 'Application tidak ditemukan') });
 }));
 
 app.put('/applications/:id', auth, validate(schemas.applicationStatus), asyncHandler(async (req, res) => {
@@ -355,7 +388,7 @@ app.post('/jobs/:jobId/bookmark', auth, asyncHandler(async (req, res) => {
     'INSERT INTO bookmarks (id, user_id, job_id) VALUES ($1, $2, $3)',
     [id, req.auth.id, req.params.jobId]
   );
-  res.status(201).json({ status: 'success', message: 'Bookmark berhasil ditambahkan', data: { bookmarkId: id } });
+  res.status(201).json({ status: 'success', message: 'Bookmark berhasil ditambahkan', data: { bookmarkId: id, id } });
 }));
 
 app.get('/jobs/:jobId/bookmark/:id', auth, asyncHandler(async (req, res) => {
@@ -363,7 +396,7 @@ app.get('/jobs/:jobId/bookmark/:id', auth, asyncHandler(async (req, res) => {
     'SELECT * FROM bookmarks WHERE id = $1 AND job_id = $2',
     [req.params.id, req.params.jobId]
   );
-  res.json({ status: 'success', data: { bookmark: rowOr404(result, 'Bookmark tidak ditemukan') } });
+  res.json({ status: 'success', data: rowOr404(result, 'Bookmark tidak ditemukan') });
 }));
 
 app.delete('/jobs/:jobId/bookmark', auth, asyncHandler(async (req, res) => {
@@ -387,7 +420,7 @@ app.get('/documents', asyncHandler(async (req, res) => {
 
 app.get('/documents/:id', asyncHandler(async (req, res) => {
   const result = await pool.query('SELECT * FROM documents WHERE id = $1', [req.params.id]);
-  res.json({ status: 'success', data: { document: rowOr404(result, 'Document tidak ditemukan') } });
+  res.json({ status: 'success', data: rowOr404(result, 'Document tidak ditemukan') });
 }));
 
 app.post('/documents', auth, upload.single('document'), asyncHandler(async (req, res) => {
@@ -406,7 +439,7 @@ app.post('/documents', auth, upload.single('document'), asyncHandler(async (req,
   res.status(201).json({
     status: 'success',
     message: 'Document berhasil ditambahkan',
-    data: { documentId: id, url }
+    data: { documentId: id, id, url }
   });
 }));
 

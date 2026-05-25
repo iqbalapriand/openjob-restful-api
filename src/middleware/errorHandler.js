@@ -5,21 +5,21 @@ const errorHandler = (err, req, res, next) => {
 
   if (err instanceof ClientError || err.statusCode) {
     return res.status(err.statusCode || 400).json({
-      status: 'fail',
+      status: 'failed',
       message: err.message
     });
   }
 
   if (err.code === '23505') {
     return res.status(400).json({
-      status: 'fail',
+      status: 'failed',
       message: 'Data sudah tersedia'
     });
   }
 
   if (err.code === '23503') {
     return res.status(400).json({
-      status: 'fail',
+      status: 'failed',
       message: 'Relasi data tidak valid'
     });
   }
